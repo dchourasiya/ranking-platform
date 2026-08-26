@@ -10,6 +10,9 @@ Everything is seeded, so re-running this script produces identical output.
 This matters because we need to be able to reproduce experiments exactly.
 """
 
+from pathlib import Path
+
+import duckdb
 import numpy as np
 import pandas as pd
 
@@ -180,6 +183,35 @@ def generate_interactions(
     return interactions.sort_values("timestamp").reset_index(drop=True)
 
 
+def save_to_duckdb(
+    users: pd.DataFrame,
+    items: pd.DataFrame,
+    interactions: pd.DataFrame,
+    db_path: str = "data/ranking.duckdb",
+) -> None:
+    """
+    Persist generated ranking data into DuckDB.
+    """
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+
+    with duckdb.connect(db_path) as con:
+        con.register("users_df", users)
+        con.register("items_df", items)
+        con.register("interactions_df", interactions)
+
+        con.execute(
+            "CREATE OR REPLACE TABLE users AS SELECT * FROM users_df"
+        )
+        con.execute(
+            "CREATE OR REPLACE TABLE items AS SELECT * FROM items_df"
+        )
+        con.execute(
+            "CREATE OR REPLACE TABLE interactions AS SELECT * FROM interactions_df"
+        )
+
+    print(f"Saved DuckDB database to: {db_path}")
+
+
 if __name__ == "__main__":
     users = generate_users()
     items = generate_items()
@@ -199,3 +231,5 @@ if __name__ == "__main__":
 
     print("\nInteraction distribution:")
     print(interactions["interaction_type"].value_counts())
+
+    save_to_duckdb(users, items, interactions)
