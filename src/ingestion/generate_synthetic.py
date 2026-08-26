@@ -78,9 +78,112 @@ def generate_items(n_items: int = 1000, seed: int = SEED + 1) -> pd.DataFrame:
     })
 
 
+def generate_interactions(
+    users: pd.DataFrame,
+    items: pd.DataFrame,
+    n_interactions: int = 10000,
+    seed: int = SEED + 2,
+) -> pd.DataFrame:
+    """
+    Create deterministic user-item interactions for ranking experiments.
+
+    Users are more likely to interact with:
+    - items in their preferred category
+    - higher-quality items
+    - more popular items
+
+    Relevance labels:
+        0 = view
+        1 = click
+        2 = purchase
+    """
+    rng = np.random.default_rng(seed)
+
+    user_weights = users["activity_count"].to_numpy(dtype=float) + 1.0
+    user_weights /= user_weights.sum()
+
+    popularity = items["popularity"].to_numpy(dtype=float)
+    popularity_norm = popularity / max(popularity.max(), 1.0)
+
+    quality = items["quality_score"].to_numpy(dtype=float)
+    item_categories = items["category"].to_numpy()
+
+    records = []
+
+    start_time = pd.Timestamp("2025-01-01")
+
+    for _ in range(n_interactions):
+        user_idx = rng.choice(len(users), p=user_weights)
+        user = users.iloc[user_idx]
+
+        category_match = (
+            item_categories == user["preferred_category"]
+        ).astype(float)
+
+        item_weights = (
+            1.0
+            + 2.5 * category_match
+            + 1.0 * quality
+            + 0.75 * popularity_norm
+        )
+
+        item_weights /= item_weights.sum()
+
+        item_idx = rng.choice(len(items), p=item_weights)
+        item = items.iloc[item_idx]
+
+        match = float(
+            item["category"] == user["preferred_category"]
+        )
+
+        engagement_score = (
+            0.45 * match
+            + 0.35 * float(item["quality_score"])
+            + 0.20 * float(popularity_norm[item_idx])
+        )
+
+        purchase_probability = 0.02 + 0.10 * engagement_score
+        click_probability = 0.15 + 0.30 * engagement_score
+
+        draw = rng.random()
+
+        if draw < purchase_probability:
+            interaction_type = "purchase"
+            label = 2
+        elif draw < purchase_probability + click_probability:
+            interaction_type = "click"
+            label = 1
+        else:
+            interaction_type = "view"
+            label = 0
+
+        minute_offset = int(
+            rng.integers(0, 180 * 24 * 60)
+        )
+
+        timestamp = start_time + pd.Timedelta(
+            minutes=minute_offset
+        )
+
+        records.append(
+            {
+                "user_id": int(user["user_id"]),
+                "item_id": int(item["item_id"]),
+                "timestamp": timestamp,
+                "interaction_type": interaction_type,
+                "label": label,
+            }
+        )
+
+    interactions = pd.DataFrame(records)
+
+    return interactions.sort_values("timestamp").reset_index(drop=True)
+
+
 if __name__ == "__main__":
     users = generate_users()
     items = generate_items()
+    interactions = generate_interactions(users, items)
 
     print("Users:")
     print(users.head())
@@ -89,3 +192,10 @@ if __name__ == "__main__":
     print("\nItems:")
     print(items.head())
     print(f"\nGenerated {len(items)} items.")
+
+    print("\nInteractions:")
+    print(interactions.head())
+    print(f"\nGenerated {len(interactions)} interactions.")
+
+    print("\nInteraction distribution:")
+    print(interactions["interaction_type"].value_counts())
