@@ -48,7 +48,44 @@ def generate_users(n_users: int = 500, seed: int = SEED) -> pd.DataFrame:
     })
 
 
+def generate_items(n_items: int = 1000, seed: int = SEED + 1) -> pd.DataFrame:
+    """
+    Create a deterministic synthetic items table.
+
+    Columns:
+        item_id: unique identifier, 0 to n_items - 1
+        category: item category
+        quality_score: continuous score between 0 and 1
+        popularity: historical popularity count
+        price: item price in dollars
+    """
+    rng = np.random.default_rng(seed)
+
+    categories = ["electronics", "books", "clothing", "home", "sports"]
+
+    item_ids = np.arange(n_items)
+    category = rng.choice(categories, size=n_items)
+    quality_score = rng.uniform(0.2, 1.0, size=n_items).round(3)
+    popularity = rng.poisson(lam=50, size=n_items)
+    price = rng.lognormal(mean=3.5, sigma=0.8, size=n_items).round(2)
+
+    return pd.DataFrame({
+        "item_id": item_ids,
+        "category": category,
+        "quality_score": quality_score,
+        "popularity": popularity,
+        "price": price,
+    })
+
+
 if __name__ == "__main__":
     users = generate_users()
+    items = generate_items()
+
+    print("Users:")
     print(users.head())
     print(f"\nGenerated {len(users)} users.")
+
+    print("\nItems:")
+    print(items.head())
+    print(f"\nGenerated {len(items)} items.")
