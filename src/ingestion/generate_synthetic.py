@@ -14,9 +14,8 @@ import numpy as np
 import pandas as pd
 
 SEED = 42
-rng = np.random.default_rng(SEED)
 
-def generate_users(n_users: int = 500) -> pd.DataFrame:
+def generate_users(n_users: int = 500, seed: int = SEED) -> pd.DataFrame:
     """
     Create a synthetic users table.
 
@@ -29,6 +28,8 @@ def generate_users(n_users: int = 500) -> pd.DataFrame:
 
     Using a fixed rng means the same n_users always produces the same table.
     """
+    rng = np.random.default_rng(seed)
+
     locations = ["NYC", "SF", "CHI", "AUS", "BOS"]
     categories = ["electronics", "books", "clothing", "home", "sports"]
 
