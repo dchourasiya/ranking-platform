@@ -99,6 +99,13 @@ Verified by execution on 2026-09-05, not assumed from reading the code.
   rows. Half-open intervals, so every row lands in exactly one split. Verified against an
   independent DuckDB SQL computation and by 26 tests, which were themselves verified by
   mutation: replacing the chronological assignment with a random split turns 8 tests red.
+- **Point-in-time-correct ranking datasets** — `ranking_platform.features`.
+  `windows.py` defines the history/cutoff/label windows; `build.py` produces one row per
+  retrieved candidate with the agreed 15 features and a relevance grade. Train 82,853 rows /
+  validation 84,048 / test 82,767, no nulls, all four grades present. Leakage audited:
+  history stops strictly before each cutoff, label windows are disjoint, and no
+  `has_seen_item` is ever True without support from the history window. 46 tests; verified
+  by mutation — computing features over all time instead of the history window fails 12.
 - **user_history removed from active retrieval, retained as a baseline** — decided on
   measurement, not intuition. `ranking_platform.candidates.pipeline` now distinguishes
   ACTIVE sources (popularity, preferred_category) from BASELINE sources (user_history).
@@ -153,7 +160,7 @@ Verified by execution on 2026-09-05, not assumed from reading the code.
 
 ## In progress
 
-Nothing in flight. Next up is **feature engineering** (roadmap step 6).
+Nothing in flight. Next up is **simple ranking baseline** (roadmap step 7).
 
 ---
 
@@ -240,8 +247,8 @@ already exists.
 | 3 | Time-aware split | ✅ done |
 | 4 | Candidate generation | ✅ done |
 | 5 | Candidate Recall@K evaluation | ✅ done |
-| 6 | Feature engineering | ← next |
-| 7 | Simple ranking baseline | |
+| 6 | Feature engineering | ✅ done |
+| 7 | Simple ranking baseline | ← next |
 | 8 | Learning-to-rank | |
 | 9 | Ranking metrics | |
 | 10 | Inference / API | |
@@ -327,7 +334,7 @@ same K is not a like-for-like win — the honest axis is recall per unit of retr
 - **Verify:** Recall@K reproduces exactly given the seed; union recall ≥ each individual
   generator.
 
-### 6. Feature engineering
+### 6. Feature engineering — ✅ done
 
 - **What:** User, item, and user×item features from time-windowed aggregations that look
   **only backwards** from each interaction's timestamp (point-in-time correctness).
@@ -420,6 +427,67 @@ much a strategy does *not* help is a result; deleting it would leave no record a
 the same idea to be re-argued later. Its signal moves to step 6 as ranking features
 (has this user seen this item, prior interaction counts), where sparse history is a
 legitimate feature even though it is a poor retriever.
+
+---
+
+## Ranking dataset construction
+
+A ranking dataset is a snapshot at one instant: look back to build features, forward to
+observe what happened.
+
+    [-------- history --------)  T  [-------- labels --------)
+
+**T is a property of the window, not the row.** Every candidate in a dataset shares it.
+This is forced — a negative candidate is an item the user never interacted with, so it has
+no timestamp to anchor a cutoff to. It also matches production: at time T you produce
+recommendations, then observe the following period.
+
+| Dataset | History window | Cutoff T | Label window |
+|---|---|---|---|
+| TRAIN | 98d before T | 2025-04-10 00:07:36 | → 2025-05-07 (26d) |
+| VALIDATION | 98d before T | 2025-05-07 00:03:24 | → 2025-06-02 (26d) |
+| TEST | 98d before T | 2025-06-02 23:59:12 | → 2025-06-29 (26d) |
+
+The training label window is carved from the **end of the original training split**, sized
+to match the validation horizon, so all three datasets pose the same 26-day problem and no
+validation or test event is ever a training label. Test history includes the validation
+period — correct, since at final evaluation all prior data really is available. Test
+*labels* stay sealed.
+
+### Fixed 98-day lookback
+
+History is a fixed window, not everything-before-T. 98 days is the most history available
+at the earliest cutoff, so using it everywhere keeps the three datasets comparable:
+
+| History | user_prior (expanding) | user_prior (fixed 98d) |
+|---|---|---|
+| TRAIN | 11.1 | 11.0 |
+| VALIDATION | 14.1 | 10.9 |
+| TEST | 17.1 | 10.8 |
+| **drift** | **+53.8%** | **+1.3%** |
+
+With expanding history, "16 prior interactions" would mean a heavy user at training time
+and an average one at test time — train/serve skew that degrades a model quietly.
+**This value is locked and must not be tuned against test performance.**
+
+### Relevance grades
+
+`0` no interaction · `1` view · `2` click · `3` purchase — the maximum grade when a pair
+appears several times in the label window. The offset exists because `interactions.label`
+already uses 0 for "view"; without it, "viewed" and "ignored" would collide.
+
+### The 15 features
+
+| Group | Features |
+|---|---|
+| user | `user_prior_interactions`, `user_engagement_rate`, `user_distinct_categories`, `user_days_since_last` |
+| item | `item_prior_interactions`, `item_engagement_rate`, `item_quality_score`, `item_price`, `item_days_since_last` |
+| user-item | `has_seen_item`, `user_item_prior_interactions`, `category_match`, `user_category_affinity`, `retrieved_n_sources`, `retrieved_best_rank` |
+
+`has_seen_item` and `user_item_prior_interactions` are the carried-forward `user_history`
+signal. They are also the highest-leakage-risk features in the set: computed over all time
+they report that the user has already seen the very item whose interaction is being
+predicted. Both are covered by dedicated point-in-time tests.
 
 ---
 
