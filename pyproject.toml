@@ -22,3 +22,10 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.1.1",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Treat src/ as the source root so tests can import the pipeline modules
+# (e.g. `from ingestion.generate_synthetic import generate_users`) without
+# moving any files. Only affects test runs; scripts are still invoked by path.
+pythonpath = ["src"]
