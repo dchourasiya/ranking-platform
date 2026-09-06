@@ -25,6 +25,12 @@ Run the data-quality checks (exits 0 on success, 1 on any failure):
 uv run python -m ranking_platform.validation.validate_data
 ```
 
+Inspect the chronological split:
+
+```bash
+uv run python -m ranking_platform.splits.time_split
+```
+
 Run the tests:
 
 ```bash
@@ -86,6 +92,13 @@ Verified by execution on 2026-09-05, not assumed from reading the code.
   missing-tables guards, the no-stray-file behaviour, and that validation leaves the
   database byte-identical. Verified sensitive by mutation: disabling the age check turned
   exactly the 3 dependent tests red and nothing else.
+- **Time-aware split** — `ranking_platform.splits.time_split`. Global chronological
+  train/validation/test split at 70/15/15 of *elapsed time*, never random and never per
+  user. Cutoffs derived from the dataset window: train `t < 2025-05-07 00:03:24`,
+  validation up to `2025-06-02 23:59:12`, test thereafter. Yields 7,041 / 1,487 / 1,472
+  rows. Half-open intervals, so every row lands in exactly one split. Verified against an
+  independent DuckDB SQL computation and by 26 tests, which were themselves verified by
+  mutation: replacing the chronological assignment with a random split turns 8 tests red.
 - **Package migration** — the active modules are now proper subpackages of the installed
   package: `ranking_platform.ingestion` and `ranking_platform.validation`, each with an
   explicit `__init__.py`. Previously they sat directly under `src/`, which the editable
@@ -116,7 +129,7 @@ Verified by execution on 2026-09-05, not assumed from reading the code.
 
 ## In progress
 
-Nothing in flight. Next up is **time-aware split** (roadmap step 3).
+Nothing in flight. Next up is **candidate generation** (roadmap step 4).
 
 ---
 
@@ -163,10 +176,16 @@ Scope check: of the 12 agreed roadmap steps, step 1 is complete.
    are now *proven* to fire on corrupted data by an automated suite that injects one
    violation per rule. They still cannot fail on data the current generator produces, which
    is expected: they earn their keep against real or externally sourced data.
-8. **`generate_interactions()` will not scale** — a 10,000-iteration Python loop doing an
+8. **The dataset has no cold-start users** — all 500 users are sampled across the whole
+   time window, so 100% of validation and test users (and 100% of their rows) have prior
+   training history; only 1 of 757 test items is unseen. Evaluation is therefore clean,
+   but this data **cannot exercise cold-start handling at all**. Every candidate generator
+   built on it will always have user history available. Fixable later by giving users an
+   arrival time in the generator. Recorded so the gap is not mistaken for a solved problem.
+9. **`generate_interactions()` will not scale** — a 10,000-iteration Python loop doing an
    O(`n_items`) weighted sample each pass. Fine at current size; would need vectorizing
    before any substantially larger dataset.
-9. ~~**`src/` import strategy is undecided.**~~ Resolved: the active modules are now
+10. ~~**`src/` import strategy is undecided.**~~ Resolved: the active modules are now
    proper subpackages of `ranking_platform` (see Completed).
 
 ### Not issues
@@ -194,8 +213,8 @@ already exists.
 |---|---|---|
 | 1 | Validation refactor | ✅ done |
 | 2 | pytest tests | ✅ done |
-| 3 | Time-aware split | ← next |
-| 4 | Candidate generation | |
+| 3 | Time-aware split | ✅ done |
+| 4 | Candidate generation | ← next |
 | 5 | Candidate Recall@K evaluation | |
 | 6 | Feature engineering | |
 | 7 | Simple ranking baseline | |
@@ -225,17 +244,14 @@ Failure paths verified manually against a corrupted copy.
   dependencies. Verified by mutation, not just by passing: disabling a validation check
   turns exactly its dependent tests red.
 
-### 3. Time-aware split
+### 3. Time-aware split — ✅ done
 
-- **What:** Split `interactions` by timestamp into train / validation / test. Never
-  randomly.
-- **Files:** likely `src/simulation/` or `src/common/`
-- **Why now:** Deliberately placed *before* any modeling. A random split leaks the future
-  into training and inflates every metric that follows; putting the temporal split in
-  first makes leakage structurally hard rather than something to catch later.
-- **Blockers:** Step 2.
-- **Verify:** Assert `max(train.timestamp) <= min(test.timestamp)`; assert split sizes and
-  boundaries are stable across runs.
+- **Outcome:** `src/ranking_platform/splits/time_split.py`. Boundaries are timestamps
+  derived from the data window, not row-count quantiles, so the semantics stay
+  "past predicts future" even when traffic volume is uneven. Verified:
+  `max(train) < min(validation) < min(test)`, exact partition of all 10,000 rows,
+  assignment depends only on a row's own timestamp (shuffling the input changes nothing),
+  and boundary timestamps belong to the later split.
 
 ### 4. Candidate generation
 
