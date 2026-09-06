@@ -99,6 +99,16 @@ Verified by execution on 2026-09-05, not assumed from reading the code.
   rows. Half-open intervals, so every row lands in exactly one split. Verified against an
   independent DuckDB SQL computation and by 26 tests, which were themselves verified by
   mutation: replacing the chronological assignment with a random split turns 8 tests red.
+- **Candidate generation** — `ranking_platform.candidates`. Three explainable strategies,
+  each its own module, all returning the shared schema
+  (`user_id`, `item_id`, `source`, `raw_score`, `source_rank`): global popularity,
+  preferred-category, and user-history. A separate combiner unions them and deduplicates
+  on `(user_id, item_id)` while preserving provenance (`sources`, `n_sources`,
+  `best_rank`). Raw scores are deliberately never blended across sources — a popularity
+  count and a category rank are not comparable, and weighing them is the ranker's job.
+  Candidates are built from the training split only. 45 tests; verified by mutation, which
+  also exposed and closed a real gap in the suite (`n_sources` counting rows rather than
+  distinct sources was initially undetectable).
 - **Package migration** — the active modules are now proper subpackages of the installed
   package: `ranking_platform.ingestion` and `ranking_platform.validation`, each with an
   explicit `__init__.py`. Previously they sat directly under `src/`, which the editable
@@ -129,7 +139,7 @@ Verified by execution on 2026-09-05, not assumed from reading the code.
 
 ## In progress
 
-Nothing in flight. Next up is **candidate generation** (roadmap step 4).
+Nothing in flight. Next up is **candidate Recall@K evaluation** (roadmap step 5).
 
 ---
 
@@ -214,8 +224,8 @@ already exists.
 | 1 | Validation refactor | ✅ done |
 | 2 | pytest tests | ✅ done |
 | 3 | Time-aware split | ✅ done |
-| 4 | Candidate generation | ← next |
-| 5 | Candidate Recall@K evaluation | |
+| 4 | Candidate generation | ✅ done |
+| 5 | Candidate Recall@K evaluation | ← next |
 | 6 | Feature engineering | |
 | 7 | Simple ranking baseline | |
 | 8 | Learning-to-rank | |
@@ -253,7 +263,7 @@ Failure paths verified manually against a corrupted copy.
   assignment depends only on a row's own timestamp (shuffling the input changes nothing),
   and boundary timestamps belong to the later split.
 
-### 4. Candidate generation
+### 4. Candidate generation — ✅ done
 
 - **What:** Explainable, inspectable candidate generators — popularity, preferred-category,
   user-history, and possibly similarity / collaborative candidates. Plain Python and SQL.
@@ -261,10 +271,37 @@ Failure paths verified manually against a corrupted copy.
 - **Why now:** This is stage 1 of the two-stage architecture. Heuristic generators are
   fully explainable, need no new dependencies, and produce the baseline that any learned
   retriever would later have to beat.
-- **Blockers:** Step 3 (candidates must be generated from *training-window* data only).
-- **Verify:** Step 5.
+- **Outcome:** `src/ranking_platform/candidates/` — `schema.py` (shared contract),
+  `popularity.py`, `preferred_category.py`, `user_history.py`, `combine.py`. At k=100 over
+  500 users this yields 94,515 unique candidate pairs, a mean of 189 per user, of which
+  11,545 were found by two sources and 450 by all three. Previously-seen items are **not**
+  filtered yet; step 5's numbers will drive that decision.
 
-### 5. Candidate Recall@K evaluation
+### 5. Candidate Recall@K evaluation — next
+
+Preliminary measurement taken before implementation, to be confirmed by the real
+evaluator (validation split, macro-average over 467 users, 1000-item catalogue):
+
+| K | popularity | pref_category | user_history | combined | avg #candidates |
+|---:|---:|---:|---:|---:|---:|
+| 10 | 0.010 | 0.019 | 0.019 | 0.043 | 27 |
+| 50 | 0.066 | 0.099 | 0.024 | 0.157 | 101 |
+| 100 | 0.127 | 0.184 | 0.024 | 0.276 | 189 |
+| 200 | 0.218 | 0.341 | 0.024 | 0.493 | 362 |
+| 400 | 0.440 | 0.346 | 0.024 | 0.637 | 523 |
+
+Three things to expect. Category beats popularity, which is consistent with the generator
+weighting `category_match` at 2.5 against quality 1.0 and popularity 0.75 — seeing it
+confirmed is evidence the pipeline is wired correctly. `preferred_category` plateaus at
+~0.346 because a category holds only ~200 items, so once all of them are retrieved recall
+cannot grow; that ceiling is a real property of the strategy. `user_history` is flat at
+0.024 because only 32 of 1,483 validation events (2.2%) repeat a training item.
+
+Combined recall must always be reported next to average candidate-set size. A union of
+three top-K lists is up to 3x larger than any single source's, so higher recall at the
+same K is not a like-for-like win — the honest axis is recall per unit of retrieval cost.
+
+#### Original plan
 
 - **What:** Measure Recall@K for each generator and for their union.
 - **Files:** `src/models/evaluation/`
