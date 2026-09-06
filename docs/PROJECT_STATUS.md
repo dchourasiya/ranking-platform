@@ -78,6 +78,14 @@ Verified by execution on 2026-09-05, not assumed from reading the code.
   shared-`rng` bug; a companion test asserts different seeds produce different data, so
   the determinism tests cannot pass vacuously. Persistence tests use `tmp_path` and never
   touch `data/ranking.duckdb`.
+- **Validation test suite** — 26 tests in `tests/data/test_validation.py`. A `clean_db`
+  fixture builds a small valid database under `tmp_path`; each test then breaks exactly one
+  rule and asserts both the boolean result and the specific failure message, so a test
+  cannot pass because some *other* check happened to fire. Covers all 12 checks (16
+  violations, including both bounds of each range), the missing-database and
+  missing-tables guards, the no-stray-file behaviour, and that validation leaves the
+  database byte-identical. Verified sensitive by mutation: disabling the age check turned
+  exactly the 3 dependent tests red and nothing else.
 - **Package migration** — the active modules are now proper subpackages of the installed
   package: `ranking_platform.ingestion` and `ranking_platform.validation`, each with an
   explicit `__init__.py`. Previously they sat directly under `src/`, which the editable
@@ -108,7 +116,7 @@ Verified by execution on 2026-09-05, not assumed from reading the code.
 
 ## In progress
 
-Nothing in flight. Next up is **pytest tests** (roadmap step 2).
+Nothing in flight. Next up is **time-aware split** (roadmap step 3).
 
 ---
 
@@ -152,9 +160,9 @@ Scope check: of the 12 agreed roadmap steps, step 1 is complete.
    the validation script but not *enforced* by the database.
 7. **Validation checks remain tautological against synthetic data** — e.g. the age 18–65
    check against `rng.integers(18, 66)`, or `price > 0` against a lognormal draw. They
-   have now been *proven* to fire on corrupted data (see Completed), but they still cannot
-   fail on data the current generator produces. Step 2 locks that proof into automated
-   tests so it does not regress.
+   are now *proven* to fire on corrupted data by an automated suite that injects one
+   violation per rule. They still cannot fail on data the current generator produces, which
+   is expected: they earn their keep against real or externally sourced data.
 8. **`generate_interactions()` will not scale** — a 10,000-iteration Python loop doing an
    O(`n_items`) weighted sample each pass. Fine at current size; would need vectorizing
    before any substantially larger dataset.
@@ -185,8 +193,8 @@ already exists.
 | # | Step | Status |
 |---|---|---|
 | 1 | Validation refactor | ✅ done |
-| 2 | pytest tests | ← next |
-| 3 | Time-aware split | |
+| 2 | pytest tests | ✅ done |
+| 3 | Time-aware split | ← next |
 | 4 | Candidate generation | |
 | 5 | Candidate Recall@K evaluation | |
 | 6 | Feature engineering | |
@@ -202,7 +210,7 @@ already exists.
 Exit-code contract, precondition guards, `read_only` connection, stale root file removed.
 Failure paths verified manually against a corrupted copy.
 
-### 2. pytest tests — next
+### 2. pytest tests — ✅ done
 
 - **What:** Lock in the manual verification as automated tests. `tests/data/` for the
   validation checks (build small DuckDB fixtures with *deliberate* violations and assert
@@ -213,9 +221,9 @@ Failure paths verified manually against a corrupted copy.
   step 1 exists only in a terminal scrollback — until it is a test, it will regress.
   Tests must exist before any modeling code, or every later step is built on unverified
   ground.
-- **Blockers:** None. `pytest` is already a declared dev dependency and installed.
-- **Verify:** `uv run pytest` green; break a validation query on purpose → matching test
-  goes red.
+- **Outcome:** 52 tests — 26 for the generator, 26 for the validation checks. No new
+  dependencies. Verified by mutation, not just by passing: disabling a validation check
+  turns exactly its dependent tests red.
 
 ### 3. Time-aware split
 
