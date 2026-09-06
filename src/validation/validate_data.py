@@ -1,176 +1,228 @@
+"""
+Runs data-quality checks against the ranking database.
+
+Every check is a query that counts bad rows and is expected to return 0.
+This is the same pattern dbt tests and Great Expectations use: instead of
+asserting what the data *is*, we assert that nothing violates our rules.
+
+Exits 0 if every check passes, 1 otherwise, so schedulers and CI can gate
+downstream work on the result.
+"""
+
+import sys
+from pathlib import Path
+
 import duckdb
 
 DB_PATH = "data/ranking.duckdb"
 
-with duckdb.connect(DB_PATH) as con:
-    duplicate_users = con.execute("""
-        SELECT COUNT(*)
-        FROM (
-            SELECT user_id
-            FROM users
-            GROUP BY user_id
-            HAVING COUNT(*) > 1
-        )
-    """).fetchone()[0]
+REQUIRED_TABLES = ("users", "items", "interactions")
 
-if duplicate_users == 0:
-    print("PASS: All user_id values are unique.")
-else:
-    print(f"FAIL: Found {duplicate_users} duplicate user_id values.")
+GENERATE_HINT = "    uv run python src/ingestion/generate_synthetic.py"
 
-with duckdb.connect(DB_PATH) as con:
-    duplicate_items = con.execute("""
-        SELECT COUNT(*)
-        FROM (
-            SELECT item_id
-            FROM items
-            GROUP BY item_id
-            HAVING COUNT(*) > 1
-        )
-    """).fetchone()[0]
 
-if duplicate_items == 0:
-    print("PASS: All item_id values are unique.")
-else:
-    print(f"FAIL: Found {duplicate_items} duplicate item_id values.")
+def run_check(
+    con: duckdb.DuckDBPyConnection,
+    query: str,
+    pass_message: str,
+    fail_message: str,
+) -> bool:
+    """Run a validation query and print whether it passed."""
+    invalid_count = con.execute(query).fetchone()[0]
 
-with duckdb.connect(DB_PATH) as con:
-    users_with_missing_values = con.execute("""
-        SELECT COUNT(*)
-        FROM users
-        WHERE user_id IS NULL
-           OR age IS NULL
-           OR location IS NULL
-           OR activity_count IS NULL
-           OR preferred_category IS NULL
-    """).fetchone()[0]
+    if invalid_count == 0:
+        print(f"PASS: {pass_message}")
+        return True
 
-if users_with_missing_values == 0:
-    print("PASS: Users table has no missing values.")
-else:
-    print(f"FAIL: Found {users_with_missing_values} users with missing values.")
+    print(f"FAIL: {fail_message.format(count=invalid_count)}")
+    return False
 
-with duckdb.connect(DB_PATH) as con:
-    items_with_missing_values = con.execute("""
-        SELECT COUNT(*)
-        FROM items
-        WHERE item_id IS NULL
-           OR category IS NULL
-           OR quality_score IS NULL
-           OR popularity IS NULL
-           OR price IS NULL
-    """).fetchone()[0]
 
-if items_with_missing_values == 0:
-    print("PASS: Items table has no missing values.")
-else:
-    print(f"FAIL: Found {items_with_missing_values} items with missing values.")
+def validate_data(db_path: str = DB_PATH) -> bool:
+    """
+    Run all data-quality checks against the ranking database.
 
-with duckdb.connect(DB_PATH) as con:
-    interactions_with_missing_values = con.execute("""
-        SELECT COUNT(*)
-        FROM interactions
-        WHERE user_id IS NULL
-           OR item_id IS NULL
-           OR timestamp IS NULL
-           OR interaction_type IS NULL
-           OR label IS NULL
-    """).fetchone()[0]
+    Returns True only if every check passes. Missing database files and
+    missing tables are treated as failures rather than crashes, because
+    the usual cause is simply that the generator has not been run yet.
+    """
+    if not Path(db_path).exists():
+        print(f"FAIL: No database found at {db_path}.")
+        print("Generate it first:")
+        print(GENERATE_HINT)
+        return False
 
-if interactions_with_missing_values == 0:
-    print("PASS: Interactions table has no missing values.")
-else:
-    print(f"FAIL: Found {interactions_with_missing_values} interactions with missing values.")
+    # read_only matters twice over: validation must never mutate the data it
+    # inspects, and a writable connect() to a missing path would silently
+    # create an empty database instead of failing.
+    with duckdb.connect(db_path, read_only=True) as con:
+        existing_tables = {row[0] for row in con.execute("SHOW TABLES").fetchall()}
+        missing_tables = [t for t in REQUIRED_TABLES if t not in existing_tables]
 
-with duckdb.connect(DB_PATH) as con:
-    orphan_user_ids = con.execute("""
-        SELECT COUNT(*)
-        FROM interactions i
-        LEFT JOIN users u
-            ON i.user_id = u.user_id
-        WHERE u.user_id IS NULL
-    """).fetchone()[0]
+        if missing_tables:
+            print(f"FAIL: {db_path} is missing table(s): {', '.join(missing_tables)}.")
+            print("Regenerate the database with:")
+            print(GENERATE_HINT)
+            return False
 
-if orphan_user_ids == 0:
-    print("PASS: All interaction user_id values exist in the users table.")
-else:
-    print(f"FAIL: Found {orphan_user_ids} interactions with unknown user_id values.")
+        results = [
+            run_check(
+                con,
+                """
+                SELECT COUNT(*)
+                FROM (
+                    SELECT user_id
+                    FROM users
+                    GROUP BY user_id
+                    HAVING COUNT(*) > 1
+                )
+                """,
+                "All user_id values are unique.",
+                "Found {count} duplicate user_id values.",
+            ),
+            run_check(
+                con,
+                """
+                SELECT COUNT(*)
+                FROM (
+                    SELECT item_id
+                    FROM items
+                    GROUP BY item_id
+                    HAVING COUNT(*) > 1
+                )
+                """,
+                "All item_id values are unique.",
+                "Found {count} duplicate item_id values.",
+            ),
+            run_check(
+                con,
+                """
+                SELECT COUNT(*)
+                FROM users
+                WHERE user_id IS NULL
+                   OR age IS NULL
+                   OR location IS NULL
+                   OR activity_count IS NULL
+                   OR preferred_category IS NULL
+                """,
+                "Users table has no missing values.",
+                "Found {count} users with missing values.",
+            ),
+            run_check(
+                con,
+                """
+                SELECT COUNT(*)
+                FROM items
+                WHERE item_id IS NULL
+                   OR category IS NULL
+                   OR quality_score IS NULL
+                   OR popularity IS NULL
+                   OR price IS NULL
+                """,
+                "Items table has no missing values.",
+                "Found {count} items with missing values.",
+            ),
+            run_check(
+                con,
+                """
+                SELECT COUNT(*)
+                FROM interactions
+                WHERE user_id IS NULL
+                   OR item_id IS NULL
+                   OR timestamp IS NULL
+                   OR interaction_type IS NULL
+                   OR label IS NULL
+                """,
+                "Interactions table has no missing values.",
+                "Found {count} interactions with missing values.",
+            ),
+            run_check(
+                con,
+                """
+                SELECT COUNT(*)
+                FROM interactions i
+                LEFT JOIN users u
+                    ON i.user_id = u.user_id
+                WHERE u.user_id IS NULL
+                """,
+                "All interaction user_id values exist in the users table.",
+                "Found {count} interactions with unknown user_id values.",
+            ),
+            run_check(
+                con,
+                """
+                SELECT COUNT(*)
+                FROM interactions i
+                LEFT JOIN items it
+                    ON i.item_id = it.item_id
+                WHERE it.item_id IS NULL
+                """,
+                "All interaction item_id values exist in the items table.",
+                "Found {count} interactions with unknown item_id values.",
+            ),
+            run_check(
+                con,
+                """
+                SELECT COUNT(*)
+                FROM items
+                WHERE quality_score < 0
+                   OR quality_score > 1
+                """,
+                "All quality_score values are between 0 and 1.",
+                "Found {count} invalid quality_score values.",
+            ),
+            run_check(
+                con,
+                """
+                SELECT COUNT(*)
+                FROM items
+                WHERE price <= 0
+                """,
+                "All price values are greater than 0.",
+                "Found {count} invalid price values.",
+            ),
+            run_check(
+                con,
+                """
+                SELECT COUNT(*)
+                FROM interactions
+                WHERE label NOT IN (0, 1, 2)
+                """,
+                "All interaction labels are valid.",
+                "Found {count} invalid interaction labels.",
+            ),
+            run_check(
+                con,
+                """
+                SELECT COUNT(*)
+                FROM interactions
+                WHERE (interaction_type = 'view' AND label != 0)
+                   OR (interaction_type = 'click' AND label != 1)
+                   OR (interaction_type = 'purchase' AND label != 2)
+                   OR interaction_type NOT IN ('view', 'click', 'purchase')
+                """,
+                "All interaction types match their labels.",
+                "Found {count} interaction type/label mismatches.",
+            ),
+            run_check(
+                con,
+                """
+                SELECT COUNT(*)
+                FROM users
+                WHERE age < 18
+                   OR age > 65
+                """,
+                "All user ages are between 18 and 65.",
+                "Found {count} invalid user ages.",
+            ),
+        ]
 
-with duckdb.connect(DB_PATH) as con:
-    orphan_item_ids = con.execute("""
-        SELECT COUNT(*)
-        FROM interactions i
-        LEFT JOIN items it
-            ON i.item_id = it.item_id
-        WHERE it.item_id IS NULL
-    """).fetchone()[0]
+    passed = sum(results)
+    total = len(results)
+    print(f"\n{passed}/{total} checks passed.")
 
-if orphan_item_ids == 0:
-    print("PASS: All interaction item_id values exist in the items table.")
-else:
-    print(f"FAIL: Found {orphan_item_ids} interactions with unknown item_id values.")
+    return all(results)
 
-with duckdb.connect(DB_PATH) as con:
-    invalid_quality_scores = con.execute("""
-        SELECT COUNT(*)
-        FROM items
-        WHERE quality_score < 0
-           OR quality_score > 1
-    """).fetchone()[0]
 
-if invalid_quality_scores == 0:
-    print("PASS: All quality_score values are between 0 and 1.")
-else:
-    print(f"FAIL: Found {invalid_quality_scores} invalid quality_score values.")
-
-with duckdb.connect(DB_PATH) as con:
-    invalid_prices = con.execute("""
-        SELECT COUNT(*)
-        FROM items
-        WHERE price <= 0
-    """).fetchone()[0]
-
-if invalid_prices == 0:
-    print("PASS: All price values are greater than 0.")
-else:
-    print(f"FAIL: Found {invalid_prices} invalid price values.")
-
-with duckdb.connect(DB_PATH) as con:
-    invalid_labels = con.execute("""
-        SELECT COUNT(*)
-        FROM interactions
-        WHERE label NOT IN (0, 1, 2)
-    """).fetchone()[0]
-
-if invalid_labels == 0:
-    print("PASS: All interaction labels are valid.")
-else:
-    print(f"FAIL: Found {invalid_labels} invalid interaction labels.")
-
-with duckdb.connect(DB_PATH) as con:
-    mismatched_interactions = con.execute("""
-        SELECT COUNT(*)
-        FROM interactions
-        WHERE (interaction_type = 'view' AND label != 0)
-           OR (interaction_type = 'click' AND label != 1)
-           OR (interaction_type = 'purchase' AND label != 2)
-           OR interaction_type NOT IN ('view', 'click', 'purchase')
-    """).fetchone()[0]
-
-if mismatched_interactions == 0:
-    print("PASS: All interaction types match their labels.")
-else:
-    print(f"FAIL: Found {mismatched_interactions} interaction type/label mismatches.")
-
-with duckdb.connect(DB_PATH) as con:
-    invalid_ages = con.execute("""
-        SELECT COUNT(*)
-        FROM users
-        WHERE age < 18
-           OR age > 65
-    """).fetchone()[0]
-
-if invalid_ages == 0:
-    print("PASS: All user ages are between 18 and 65.")
-else:
-    print(f"FAIL: Found {invalid_ages} invalid user ages.")
+if __name__ == "__main__":
+    sys.exit(0 if validate_data() else 1)
