@@ -18,7 +18,7 @@ DB_PATH = "data/ranking.duckdb"
 
 REQUIRED_TABLES = ("users", "items", "interactions")
 
-GENERATE_HINT = "    uv run python src/ingestion/generate_synthetic.py"
+GENERATE_HINT = "    uv run python -m ranking_platform.ingestion.generate_synthetic"
 
 
 def run_check(

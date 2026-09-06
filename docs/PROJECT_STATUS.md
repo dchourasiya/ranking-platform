@@ -16,17 +16,26 @@ For what the project *is*, see [README.md](../README.md). This file is about
 Regenerate the dataset (deterministic — safe to re-run, overwrites `data/ranking.duckdb`):
 
 ```bash
-uv run python src/ingestion/generate_synthetic.py
+uv run python -m ranking_platform.ingestion.generate_synthetic
 ```
 
-Run the data-quality checks:
+Run the data-quality checks (exits 0 on success, 1 on any failure):
 
 ```bash
-uv run python src/validation/validate_data.py
+uv run python -m ranking_platform.validation.validate_data
 ```
 
+Run the tests:
+
+```bash
+uv run pytest
+```
+
+Both pipeline commands read and write paths relative to the working directory, so
+run them from the repository root.
+
 There is no server, API, scheduler, or dashboard yet. The project is currently a
-two-script batch pipeline.
+two-step batch pipeline.
 
 ---
 
@@ -37,7 +46,7 @@ Verified by execution on 2026-09-05, not assumed from reading the code.
 - **Repository scaffold** — directory tree covering the full intended architecture.
   Note that most directories are still empty `.gitkeep` placeholders; the tree
   describes the destination, not the current state.
-- **Synthetic data generation** — `src/ingestion/generate_synthetic.py`.
+- **Synthetic data generation** — `src/ranking_platform/ingestion/generate_synthetic.py`.
   Three correlated tables with genuine learnable signal:
   - users sampled proportional to `activity_count`, so heavy users dominate
     interactions (realistic skew)
@@ -49,7 +58,7 @@ Verified by execution on 2026-09-05, not assumed from reading the code.
   (`SEED`, `SEED+1`, `SEED+2`) mean changing `n_users` does not perturb the items table.
 - **DuckDB persistence** — `save_to_duckdb()`, idempotent via `CREATE OR REPLACE`,
   creates the parent directory if missing.
-- **Data-quality checks** — `src/validation/validate_data.py`. 12 checks covering
+- **Data-quality checks** — `src/ranking_platform/validation/validate_data.py`. 12 checks covering
   uniqueness, nulls, referential integrity, value ranges, and label/type consistency.
   All 12 currently pass.
 - **Dependency management** — `uv` with a fully resolved `uv.lock` (13 packages).
@@ -63,6 +72,21 @@ Verified by execution on 2026-09-05, not assumed from reading the code.
   data. Verified against a deliberately corrupted copy: injected a duplicate `user_id`,
   a negative `price`, and an invalid `label`, and confirmed 4 checks fire and the script
   exits 1. The checks demonstrably catch bad data.
+- **Generator test suite** — 26 tests in `tests/unit/test_generate_synthetic.py` covering
+  determinism, schema, value ranges, interaction semantics and DuckDB persistence.
+  `test_generators_do_not_share_random_state` is a direct regression test for the
+  shared-`rng` bug; a companion test asserts different seeds produce different data, so
+  the determinism tests cannot pass vacuously. Persistence tests use `tmp_path` and never
+  touch `data/ranking.duckdb`.
+- **Package migration** — the active modules are now proper subpackages of the installed
+  package: `ranking_platform.ingestion` and `ranking_platform.validation`, each with an
+  explicit `__init__.py`. Previously they sat directly under `src/`, which the editable
+  install puts on `sys.path` wholesale — meaning `ingestion` and `validation` were
+  importable as *top-level* names and could collide with any similarly named distribution.
+  Verified end to end: 26 tests pass, both modules run via `-m`, the `ranking-platform`
+  entry point works, and `uv build` produces a wheel containing both subpackages.
+  The inactive scaffold directories under `src/` were deliberately left in place; each
+  will be absorbed when it becomes active.
 
 ### Verified data characteristics
 
@@ -134,11 +158,8 @@ Scope check: of the 12 agreed roadmap steps, step 1 is complete.
 8. **`generate_interactions()` will not scale** — a 10,000-iteration Python loop doing an
    O(`n_items`) weighted sample each pass. Fine at current size; would need vectorizing
    before any substantially larger dataset.
-9. **`src/` import strategy is undecided** — only `src/ranking_platform/` is a real
-   installed package. `src/ingestion/` and `src/validation/` have no `__init__.py` and work
-   as standalone scripts via implicit namespace packages. This breaks down as soon as one
-   module needs to import another (e.g. a shared config). Decide deliberately rather than
-   drift.
+9. ~~**`src/` import strategy is undecided.**~~ Resolved: the active modules are now
+   proper subpackages of `ranking_platform` (see Completed).
 
 ### Not issues
 

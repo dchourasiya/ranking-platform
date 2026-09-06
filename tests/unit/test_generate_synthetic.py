@@ -12,7 +12,7 @@ properties, not statistical ones, so there is no reason to pay for 10,000 rows.
 import duckdb
 import pytest
 
-from ingestion.generate_synthetic import (
+from ranking_platform.ingestion.generate_synthetic import (
     generate_interactions,
     generate_items,
     generate_users,
