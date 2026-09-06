@@ -99,6 +99,20 @@ Verified by execution on 2026-09-05, not assumed from reading the code.
   rows. Half-open intervals, so every row lands in exactly one split. Verified against an
   independent DuckDB SQL computation and by 26 tests, which were themselves verified by
   mutation: replacing the chronological assignment with a random split turns 8 tests red.
+- **user_history removed from active retrieval, retained as a baseline** — decided on
+  measurement, not intuition. `ranking_platform.candidates.pipeline` now distinguishes
+  ACTIVE sources (popularity, preferred_category) from BASELINE sources (user_history).
+  The implementation, its tests and its evaluation all stay; only its membership in the
+  live pipeline changed. `compare_source_sets` makes the ablation reproducible rather
+  than a one-off script.
+- **Recall@K evaluation** — `ranking_platform.evaluation.recall` plus a runnable report
+  in `ranking_platform.evaluation.candidate_report`. Reports macro recall (headline, every
+  user weighted equally), micro recall (event-weighted), mean candidate-set size and how
+  many users each source could actually serve. Users with ground truth but no candidates
+  score 0 rather than being dropped, so a source cannot flatter itself by declining to
+  serve part of the population. Evaluates against validation only; test stays sealed.
+  21 tests, verified by mutation: dropping unserved users fails 2 tests, and swapping
+  macro for micro fails 1.
 - **Candidate generation** — `ranking_platform.candidates`. Three explainable strategies,
   each its own module, all returning the shared schema
   (`user_id`, `item_id`, `source`, `raw_score`, `source_rank`): global popularity,
@@ -139,7 +153,7 @@ Verified by execution on 2026-09-05, not assumed from reading the code.
 
 ## In progress
 
-Nothing in flight. Next up is **candidate Recall@K evaluation** (roadmap step 5).
+Nothing in flight. Next up is **feature engineering** (roadmap step 6).
 
 ---
 
@@ -225,8 +239,8 @@ already exists.
 | 2 | pytest tests | ✅ done |
 | 3 | Time-aware split | ✅ done |
 | 4 | Candidate generation | ✅ done |
-| 5 | Candidate Recall@K evaluation | ← next |
-| 6 | Feature engineering | |
+| 5 | Candidate Recall@K evaluation | ✅ done |
+| 6 | Feature engineering | ← next |
 | 7 | Simple ranking baseline | |
 | 8 | Learning-to-rank | |
 | 9 | Ranking metrics | |
@@ -277,7 +291,7 @@ Failure paths verified manually against a corrupted copy.
   11,545 were found by two sources and 450 by all three. Previously-seen items are **not**
   filtered yet; step 5's numbers will drive that decision.
 
-### 5. Candidate Recall@K evaluation — next
+### 5. Candidate Recall@K evaluation — ✅ done
 
 Preliminary measurement taken before implementation, to be confirmed by the real
 evaluator (validation split, macro-average over 467 users, 1000-item catalogue):
@@ -317,6 +331,8 @@ same K is not a like-for-like win — the honest axis is recall per unit of retr
 
 - **What:** User, item, and user×item features from time-windowed aggregations that look
   **only backwards** from each interaction's timestamp (point-in-time correctness).
+  Includes converting the retired `user_history` signal into features: whether the user has
+  seen the item before, and prior interaction counts.
 - **Files:** `src/features/`
 - **Why now:** The ranker consumes these. Highest-signal engineering work in the project.
 - **Blockers:** Step 3.
@@ -364,6 +380,46 @@ same K is not a like-for-like win — the honest axis is recall per unit of retr
 
 - **Files:** `.github/workflows/`, `docker/`, `docs/`
 - **Blockers:** Step 2 at minimum (CI needs tests worth running).
+
+---
+
+## Retrieval source membership
+
+Sources are admitted to the active pipeline on evidence, and removed the same way.
+
+| Source | Status | Reason |
+|---|---|---|
+| `popularity` | **active** | Non-personalised baseline; overtakes category at large K |
+| `preferred_category` | **active** | Strongest source up to K=200; saturates at 0.346 |
+| `user_history` | baseline only | Negligible unique contribution at realistic K |
+
+### The user_history ablation
+
+Combined retrieval with and without `user_history`, macro recall on validation:
+
+| K | recall with | recall w/o | abs loss | rel loss | cand with | cand w/o | saved |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 0.0426 | 0.0251 | 0.0175 | 41.1% | 26.9 | 18.0 | 33.1% |
+| 25 | 0.0856 | 0.0660 | 0.0196 | 22.9% | 57.6 | 45.0 | 21.8% |
+| 50 | 0.1574 | 0.1439 | 0.0135 | 8.6% | 101.4 | 90.0 | 11.3% |
+| 100 | 0.2763 | 0.2656 | 0.0107 | 3.9% | 189.2 | 179.9 | 4.9% |
+| 200 | 0.4927 | 0.4868 | 0.0059 | 1.2% | 362.2 | 355.9 | 1.7% |
+| 400 | 0.6369 | 0.6340 | 0.0029 | 0.5% | 523.5 | 519.5 | 0.8% |
+
+Of the 1,888 `(user, item)` pairs that only `user_history` proposes, **6** appear in the
+validation ground truth, against 1,483 ground-truth items overall.
+
+**The honest caveat.** At very small K the source does earn its cost: at K=10 removing it
+loses 41% of relative recall for a 33% candidate saving, and it wins on recall-per-candidate
+at K=10 and K=25. But absolute recall there is ~0.04, far below any usable operating point,
+so that regime does not drive the decision. At K>=50 the active-only pipeline is both
+cheaper *and* more efficient per candidate.
+
+**Not deleted.** The module, its 26 tests and its evaluation row all remain. Knowing how
+much a strategy does *not* help is a result; deleting it would leave no record and invite
+the same idea to be re-argued later. Its signal moves to step 6 as ranking features
+(has this user seen this item, prior interaction counts), where sparse history is a
+legitimate feature even though it is a poor retriever.
 
 ---
 
