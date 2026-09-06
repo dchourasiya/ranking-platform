@@ -99,6 +99,11 @@ Verified by execution on 2026-09-05, not assumed from reading the code.
   rows. Half-open intervals, so every row lands in exactly one split. Verified against an
   independent DuckDB SQL computation and by 26 tests, which were themselves verified by
   mutation: replacing the chronological assignment with a random split turns 8 tests red.
+- **Three ranking baselines + minimal NDCG** — `ranking_platform.ranking.baselines` and
+  `ranking_platform.evaluation.ndcg`. Baselines: retrieval-order (the null hypothesis),
+  hand-weighted linear (frozen weights, min-max scaler fitted on train only), and Borda
+  rank-averaging (scale-free). NDCG reported in both framings. Validation only — the test
+  ranking dataset is never constructed. 49 tests; verified by mutation.
 - **Point-in-time-correct ranking datasets** — `ranking_platform.features`.
   `windows.py` defines the history/cutoff/label windows; `build.py` produces one row per
   retrieved candidate with the agreed 15 features and a relevance grade. Train 82,853 rows /
@@ -160,7 +165,7 @@ Verified by execution on 2026-09-05, not assumed from reading the code.
 
 ## In progress
 
-Nothing in flight. Next up is **simple ranking baseline** (roadmap step 7).
+Nothing in flight. Next up is **learning-to-rank** (roadmap step 8).
 
 ---
 
@@ -248,8 +253,8 @@ already exists.
 | 4 | Candidate generation | ✅ done |
 | 5 | Candidate Recall@K evaluation | ✅ done |
 | 6 | Feature engineering | ✅ done |
-| 7 | Simple ranking baseline | ← next |
-| 8 | Learning-to-rank | |
+| 7 | Simple ranking baseline | ✅ done |
+| 8 | Learning-to-rank | ← next |
 | 9 | Ranking metrics | |
 | 10 | Inference / API | |
 | 11 | Monitoring / dashboard | |
@@ -346,7 +351,7 @@ same K is not a like-for-like win — the honest axis is recall per unit of retr
 - **Verify:** Explicit leakage tests — no feature for a row at time `T` may incorporate any
   interaction at time `>= T`.
 
-### 7. Simple ranking baseline
+### 7. Simple ranking baseline — ✅ done
 
 - **What:** A transparent, non-learned scorer over the candidate set (e.g. weighted
   feature combination or logistic regression).
@@ -488,6 +493,72 @@ already uses 0 for "view"; without it, "viewed" and "ignored" would collide.
 signal. They are also the highest-leakage-risk features in the set: computed over all time
 they report that the user has already seen the very item whose interaction is being
 predicted. Both are covered by dedicated point-in-time tests.
+
+---
+
+## Step 7 results — validation only
+
+Candidate-set NDCG (pure reordering skill, retrieval held fixed) — **headline**:
+
+| Baseline | NDCG@10 | NDCG@25 | NDCG@50 | users scored |
+|---|---:|---:|---:|---:|
+| retrieval_order (floor) | **0.0355** | 0.0539 | 0.0813 | 271/467 |
+| hand_weighted | 0.0299 | 0.0651 | **0.1075** | 271/467 |
+| rank_average | 0.0353 | **0.0687** | 0.1043 | 271/467 |
+
+Retrieval-aware NDCG (end-to-end, capped by Recall@K):
+
+| Baseline | NDCG@10 | NDCG@25 | NDCG@50 | users scored |
+|---|---:|---:|---:|---:|
+| retrieval_order | 0.0111 | 0.0161 | 0.0260 | 467/467 |
+| hand_weighted | 0.0114 | 0.0222 | **0.0375** | 467/467 |
+| rank_average | **0.0131** | **0.0240** | 0.0359 | 467/467 |
+
+### What these numbers say
+
+**The floor wins at K=10.** `hand_weighted` (0.0299) scores *below* doing nothing
+(0.0355) at the tightest cutoff. Reordering only starts paying off at K=25 and above.
+Recorded rather than smoothed over: at the operating point a real product would care about
+most, the hand-designed baseline is a regression.
+
+**The weights bought almost nothing.** `rank_average` uses no weights, no scaling and no
+knowledge of the generator, yet matches or beats `hand_weighted` at K=10 and K=25. Since
+the hand weights were *derived from the generator's own engagement formula*, that is a
+strong hint the signal is mostly ordinal — knowing the exact coefficients adds little
+beyond knowing the direction.
+
+**Only 58% of users are scoreable.** 271 of 467 users have at least one relevant item
+among their retrieved candidates; the other 196 have none, so there is nothing for a
+ranker to order correctly and candidate-set NDCG is undefined for them. This is a
+different quantity from Recall@K, which separately measures the *fraction of a user's
+relevant items* that retrieval found. A user who has four relevant items and retrieves
+one counts as scoreable here while contributing 0.25 to recall, so neither number can be
+derived from the other. Both point at the same underlying limit — items retrieval never
+proposed cannot be recovered by ranking — which is why the two NDCG framings are reported
+separately.
+
+### Frozen hand weights
+
+| Weight | Feature | Derivation |
+|---:|---|---|
+| 0.30 | `category_match` | generator's 0.45 match term, split across stated… |
+| 0.15 | `user_category_affinity` | …and revealed preference |
+| 0.30 | `item_quality_score` | generator's 0.35 quality term |
+| 0.10 | `item_engagement_rate` | generator's 0.20 popularity term, split across… |
+| 0.10 | `item_prior_interactions` | …empirical demand |
+| 0.05 | `retrieved_n_sources` | cross-source corroboration |
+
+Frozen before any validation run and **not tuned against validation results**.
+
+`item_price` is deliberately absent: the generator uses price in neither the engagement
+score nor item sampling, so a price coefficient would assert something the data cannot
+support. `has_seen_item` is deliberately absent: repeat consumption is 2.2% of events, and
+hand-assigning a coefficient would pre-empt what the learned ranker should discover. Both
+exclusions are guarded by tests.
+
+**Caveat on record:** deriving weights from the generator gives this baseline an advantage
+it could not have in production. It makes B a harder bar for step 8, but "hand-designed
+beat the learned model" would be an artifact of that advantage, not a transferable result.
 
 ---
 
